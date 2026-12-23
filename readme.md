@@ -1,126 +1,89 @@
-# Greenlight API 🎬
+# Greenlight API
 
-Greenlight API is a JSON-based RESTful API for managing movie information, inspired by the Open Movie Database API. This project is built with **Go** and uses **PostgreSQL** as the database for storing movie details, user authentication, and more.
+A JSON API for movie data, written in Go with PostgreSQL. It has the parts a real API needs around its endpoints: accounts, permissions, rate limiting and metrics.
 
-## Features 🌟
+It uses the standard library plus a few small packages, with no web framework and no ORM.
 
-- **Movie Management**: Create, update, delete, and fetch movie details.
-- **User Registration and Authentication**: User registration, activation, and JWT-based authentication.
-- **Permission-based Authorization**: Secure user access to resources based on their permissions.
-- **Rate Limiting**: Implement rate limiting to prevent abuse.
-- **Filtering, Sorting, and Pagination**: Powerful query support for movie listings.
-- **Graceful Shutdown**: Ensure that the API shuts down gracefully when required.
-- **Structured Logging**: Clear and structured logs for easier debugging and monitoring.
+## What it does
 
-## Table of Contents
+- **Movies:** add, update, delete, search by title, filter by genre, sort and page through results.
+- **Accounts:** sign up, then activate with a token sent by email.
+- **Permissions:** reading and writing movies are separate. New accounts can only read.
+- **Rate limiting:** 2 requests a second for each IP address, with bursts of 4. You can change both.
+- **Metrics:** request counts, response codes, timings and database stats at `/debug/vars`.
 
-- [Features](#features)
-- [Tech Stack](#tech-stack)
-- [Installation](#installation)
-- [Usage](#usage)
-- [API Endpoints](#api-endpoints)
-- [Database Migrations](#database-migrations)
-- [Acknowledgments](#acknowledgments "Acknowledgments")
+## Decisions worth a look
 
-## Tech Stack ⚙️
+- **Tokens are random strings, not JWTs.** Only a SHA-256 hash is stored, so a leaked database doesn't leak usable tokens.
+- **Two people can't overwrite each other's edits.** Each movie has a version number, and an update only goes through if the version hasn't changed since it was read.
+- **Sort columns come from a fixed list**, because column names can't be passed to SQL as safe parameters.
 
-- **Go**: The backend language used for building the API.
-- **PostgreSQL**: The database for persisting movie and user information.
-- **JWT**: Used for securing user authentication.
-- **Docker**: For containerization and easy setup.
+Every request goes through the same chain:
 
-## Installation 🔧
-
-### 1. Clone the Repository
-
-```bash
-git clone https://github.com/curator69/greenlight-api.git
-cd greenlight-api
+```mermaid
+flowchart LR
+  request --> metrics --> r[panic recovery] --> cors[CORS] --> limit[rate limit] --> auth[authenticate] --> p[permission check] --> handler
 ```
 
-### 2. Install Dependencies
+## Endpoints
 
-Make sure you have Go and PostgreSQL installed. Then run:
+| Method | Path | Needs |
+|---|---|---|
+| GET | `/v1/healthcheck` | |
+| GET | `/v1/movies` | `movies:read` |
+| POST | `/v1/movies` | `movies:write` |
+| GET | `/v1/movies/:id` | `movies:read` |
+| PATCH | `/v1/movies/:id` | `movies:write` |
+| DELETE | `/v1/movies/:id` | `movies:write` |
+| POST | `/v1/users` | |
+| PUT | `/v1/users/activated` | activation token |
+| POST | `/v1/tokens/authentication` | |
+| GET | `/debug/vars` | |
+
+## Run it
+
+You need Go 1.23, PostgreSQL and the [migrate](https://github.com/golang-migrate/migrate) tool.
+
+Create an empty `greenlight` database, then put this line in both `.env` (read by the app) and `.envrc` (read by the Makefile):
 
 ```bash
-go mod download
+GREENLIGHT_DB_DSN=postgres://username:password@localhost/greenlight?sslmode=disable
 ```
-
-### 3. Setup Environment Variables
-
-Create a .env file in the root directory and add the following:
-
-```bash
-GREENLIGHT_DB_DSN="postgres://username:password@localhost/greenlight?sslmode=disable"
-```
-
-Replace username and password with your PostgreSQL credentials.
-
-### 4. Run the Database Migrations
 
 ```bash
 make db/migrations/up
+make run/api
 ```
 
-### 5. Start the API Server
+The API starts on port 4000. To receive activation emails, add your mail login to `.env`. It uses [Mailtrap](https://mailtrap.io) unless you pass `-smtp-host`.
 
 ```bash
-make build/api
-./bin/api
+SMTP_USERNAME=...
+SMTP_PASSWORD=...
 ```
 
-## Usage 🚀
-
-Once the API server is running, you can interact with it using tools like Postman or curl. Below are some sample API requests.
-
-### Authentication
+## Try it
 
 ```bash
-# Register a new user
-curl -X POST {{APP_URL}}/users -d '{"name":"Alice Smith", "email":"alice@example.com", "password":"pa55word"}'
+# Sign up, then activate with the token from the email
+curl -d '{"name":"Alice","email":"alice@example.com","password":"pa55word"}' localhost:4000/v1/users
+curl -X PUT -d '{"token":"TOKEN_FROM_EMAIL"}' localhost:4000/v1/users/activated
 
-# Log in to get the JWT token
-curl -X POST {{APP_URL}}/tokens/authentication -d '{"email":"alice@example.com", "password":"pa55word"}'
+# Sign in to get a token, which lasts 24 hours
+curl -d '{"email":"alice@example.com","password":"pa55word"}' localhost:4000/v1/tokens/authentication
+
+# Newest sci-fi movies first
+curl -H "Authorization: Bearer YOUR_TOKEN" "localhost:4000/v1/movies?genres=sci-fi&sort=-year&page_size=5"
 ```
 
-### Movie Management
+New accounts can't add movies. To allow it, run this in the database:
 
-```bash
-# Fetch all movies
-curl -H "Authorization: Bearer YOUR_JWT_TOKEN" {{APP_URL}}/movies
-
-# Add a new movie
-curl -X POST -H "Authorization: Bearer YOUR_JWT_TOKEN" -d '{"title": "Inception", "year": 2010, "runtime": "148 mins", "genres": ["action", "sci-fi"]}' {{APP_URL}}/movies
+```sql
+INSERT INTO users_permissions
+SELECT users.id, permissions.id FROM users, permissions
+WHERE users.email = 'alice@example.com' AND permissions.code = 'movies:write';
 ```
 
-## API Endpoints 📄
+## Credits
 
-### Public Endpoints
-
-- **GET** `/v1/healthcheck`: Check the API status.
-- **POST** `/v1/users`: Register a new user.
-- **POST** `/v1/tokens/authentication`: Log in and receive a JWT token.
-
-### Protected Endpoints (Require JWT Token)
-
-- **GET** `/v1/movies`: Retrieve a list of all movies.
-- **POST** `/v1/movies`: Create a new movie.
-- **GET** `/v1/movies/:id`: Get details of a specific movie.
-- **PATCH** `/v1/movies/:id`: Update an existing movie.
-- **DELETE** `/v1/movies/:id`: Delete a specific movie.
-
-## Database Migrations 📋
-
-To manage database schema migrations, this project uses the migrate tool. You can apply or rollback migrations using the following commands:
-
-```bash
-# Run migrations
-make db/migrations/up
-
-# Rollback migrations
-make db/migrations/down
-```
-
-## Acknowledgments
-
-[Alex Edwards](https://www.alexedwards.net/) for the [Let&#39;s Go Futher book](https://lets-go-further.alexedwards.net/ "Let's Go Futher book"), which inspired the structure of this project.
+Built while working through [Let's Go Further](https://lets-go-further.alexedwards.net/) by Alex Edwards.
