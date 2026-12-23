@@ -43,7 +43,7 @@ func (app *application) serve() error {
 			"addr": srv.Addr,
 		})
 
-		app.wg.Done()
+		app.wg.Wait()
 		shutdownError <- nil
 	}()
 
